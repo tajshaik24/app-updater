@@ -33,6 +33,13 @@ extension AppUpdater {
         /// `SUEnableAutomaticChecks` and `SUAutomaticallyUpdate`).
         public var legacyAutoCheckKey: String?
         public var legacyAutoInstallKey: String?
+        /// The app that updates: by default the running one. A helper inside another app (a login item in
+        /// `Contents/Library/LoginItems`, say) passes the app that contains it, which is then checked against the
+        /// release (its bundle ID, version and team), swapped in place and reopened, while the helper hosts the windows.
+        public var appBundle: Bundle
+        /// Called on the main actor just before the update is swapped in (Restart to Update, or install on quit).
+        /// An updater that updates another app quits it here, so nothing keeps running from the old copy.
+        public var willInstall: (@MainActor () -> Void)?
 
         public init(
             feedRepository: String,
@@ -44,9 +51,11 @@ extension AppUpdater {
             autoInstallKey: String = "autoInstallUpdates",
             skippedVersionKey: String = "skippedUpdateVersion",
             legacyAutoCheckKey: String? = nil,
-            legacyAutoInstallKey: String? = nil
+            legacyAutoInstallKey: String? = nil,
+            appBundle: Bundle = .main,
+            willInstall: (@MainActor () -> Void)? = nil
         ) {
-            let info = Bundle.main.infoDictionary
+            let info = appBundle.infoDictionary
             self.feedRepository = feedRepository
             self.assetName = assetName
             self.displayName = displayName
@@ -64,6 +73,8 @@ extension AppUpdater {
             self.skippedVersionKey = skippedVersionKey
             self.legacyAutoCheckKey = legacyAutoCheckKey
             self.legacyAutoInstallKey = legacyAutoInstallKey
+            self.appBundle = appBundle
+            self.willInstall = willInstall
         }
 
         var releasesURL: URL {

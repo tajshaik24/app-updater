@@ -26,7 +26,8 @@ public final class AppUpdater: ObservableObject {
         didSet { configuration.userDefaults.set(automaticallyInstalls, forKey: configuration.autoInstallKey) }
     }
 
-    public let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+    /// The version of the app that updates (`Configuration.appBundle`).
+    public let currentVersion: String
     public var displayName: String { configuration.displayName }
 
     private var stagedApp: URL?
@@ -46,6 +47,7 @@ public final class AppUpdater: ObservableObject {
 
     public init(configuration: Configuration) {
         self.configuration = configuration
+        currentVersion = configuration.appBundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         let defaults = configuration.userDefaults
         Self.migrate(from: configuration.legacyAutoCheckKey, to: configuration.autoCheckKey, in: defaults)
         Self.migrate(from: configuration.legacyAutoInstallKey, to: configuration.autoInstallKey, in: defaults)
@@ -58,16 +60,20 @@ public final class AppUpdater: ObservableObject {
         defaults.set(value, forKey: key)
     }
 
-    private var workDir: URL {
+    /// The app that updates: the running one unless the configuration names another.
+    var appURL: URL { configuration.appBundle.bundleURL }
+    private var appBundleID: String { configuration.appBundle.bundleIdentifier ?? "" }
+
+    var workDir: URL {
         fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(Bundle.main.bundleIdentifier ?? displayName)
+            .appendingPathComponent(configuration.appBundle.bundleIdentifier ?? displayName)
             .appendingPathComponent("Update")
     }
 
     /// Cross-volume installs copy the update here first so the swap stays a single rename.
-    private var incomingURL: URL {
-        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleExecutable") as? String ?? displayName
-        return Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent(".\(name)-update")
+    var incomingURL: URL {
+        let name = configuration.appBundle.object(forInfoDictionaryKey: "CFBundleExecutable") as? String ?? displayName
+        return appURL.deletingLastPathComponent().appendingPathComponent(".\(name)-update")
     }
 
     // MARK: - Scheduling
@@ -221,7 +227,7 @@ public final class AppUpdater: ObservableObject {
             guard let app = try fileManager.contentsOfDirectory(at: extracted, includingPropertiesForKeys: nil)
                 .first(where: { $0.pathExtension == "app" })
             else { throw UpdateError("The download has no app in it.") }
-            try await Task.detached { [displayName] in try Self.verify(app, release, displayName) }.value
+            try await Task.detached { [displayName, appBundleID] in try Self.verify(app, release, displayName, appBundleID) }.value
             try? fileManager.removeItem(at: zip)
             if downloadCancelled { throw CancellationError() }
 
@@ -239,8 +245,8 @@ public final class AppUpdater: ObservableObject {
         }
     }
 
-    nonisolated private static func verify(_ app: URL, _ release: Release, _ displayName: String) throws {
-        try UpdateVerifier.verify(app, bundleID: Bundle.main.bundleIdentifier ?? "", version: release.version,
+    nonisolated private static func verify(_ app: URL, _ release: Release, _ displayName: String, _ bundleID: String) throws {
+        try UpdateVerifier.verify(app, bundleID: bundleID, version: release.version,
                                   team: UpdateVerifier.runningTeamIdentifier, displayName: displayName)
     }
 
@@ -306,8 +312,8 @@ public final class AppUpdater: ObservableObject {
     // MARK: - Install
 
     /// Why the running copy can't replace itself, if it can't.
-    private var installProblem: String? {
-        let app = Bundle.main.bundleURL
+    var installProblem: String? {
+        let app = appURL
         if app.path.contains("/AppTranslocation/") {
             return "Move \(displayName) to the Applications folder to install updates."
         }
@@ -325,6 +331,7 @@ public final class AppUpdater: ObservableObject {
     public func restartToUpdate() {
         guard case .ready(let release) = state, let staged = stagedApp else { return }
         do {
+            configuration.willInstall?()
             let old = try swapIntoPlace(staged, release)
             state = .installing
             try spawnHelper(removing: old, relaunch: true)
@@ -345,6 +352,7 @@ public final class AppUpdater: ObservableObject {
     public func installOnQuit() {
         guard case .ready(let release) = state, let staged = stagedApp else { return }
         do {
+            configuration.willInstall?()
             let old = try swapIntoPlace(staged, release)
             state = .installing
             try spawnHelper(removing: old, relaunch: false)
@@ -356,14 +364,14 @@ public final class AppUpdater: ObservableObject {
 
     /// Exchanges the running bundle with `staged` in one rename; returns where the old bundle now is.
     private func swapIntoPlace(_ staged: URL, _ release: Release) throws -> URL {
-        let app = Bundle.main.bundleURL
+        let app = appURL
         // Someone may have put a newer copy here by hand since this one started.
         if let installed = Self.version(of: app), !Self.isVersion(release.version, newerThan: installed) {
             throw UpdateError("\(displayName) \(installed) is already installed. Quit and reopen \(displayName) to use it.")
         }
         // The update may have waited in Caches for weeks, where macOS or a cleaner can delete parts of it.
         do {
-            try Self.verify(staged, release, displayName)
+            try Self.verify(staged, release, displayName, appBundleID)
         } catch {
             logger.error("Staged update: \(Self.describe(error), privacy: .public)")
             throw UpdateError("The downloaded update is damaged. Check for updates to download it again.")
@@ -405,7 +413,7 @@ public final class AppUpdater: ObservableObject {
         """
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", script, "sh", String(getpid()), Bundle.main.bundleURL.path, old.path, relaunch ? "1" : "0"]
+        process.arguments = ["-c", script, "sh", String(getpid()), appURL.path, old.path, relaunch ? "1" : "0"]
         try process.run()
     }
 
