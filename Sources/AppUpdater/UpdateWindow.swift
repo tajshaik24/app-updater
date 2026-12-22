@@ -35,7 +35,7 @@ final class UpdateWindowController {
     func checkForUpdates() {
         let updater = updater
         switch updater.state {
-        case .idle, .upToDate, .failed: Task { await updater.check() }
+        case .idle, .upToDate, .failed: updater.startCheck()
         case .checking, .available, .downloading, .ready, .installing: break
         }
         show(activate: true)

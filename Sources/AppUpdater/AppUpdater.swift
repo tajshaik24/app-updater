@@ -102,12 +102,30 @@ public final class AppUpdater: ObservableObject {
     /// `quietly` keeps a failed background check from replacing the visible state.
     @discardableResult
     public func check(quietly: Bool = false) async -> Release? {
+        guard let previous = beginCheck() else { return nil }
+        return await finishCheck(from: previous, quietly: quietly)
+    }
+
+    /// Starts a check without waiting for it. `state` is `.checking` by the time this returns, so a
+    /// window shown next never takes the last check's answer for this one's.
+    func startCheck() {
+        guard let previous = beginCheck() else { return }
+        Task { await finishCheck(from: previous, quietly: false) }
+    }
+
+    /// Moves to `.checking` and returns the state before it, or nil when a check can't start now.
+    private func beginCheck() -> State? {
         switch state {
         case .checking, .downloading, .ready, .installing: return nil
         case .idle, .upToDate, .available, .failed: break
         }
         let previous = state
         state = .checking
+        return previous
+    }
+
+    @discardableResult
+    private func finishCheck(from previous: State, quietly: Bool) async -> Release? {
         do {
             var request = URLRequest(url: configuration.releasesURL)
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")

@@ -237,3 +237,15 @@ import Testing
         #expect(!AppUpdater.State.installing.isActionable)
     }
 }
+
+@MainActor
+@Suite struct CheckTests {
+    /// The window reads `state` as soon as it opens; if that were still the last check's answer, it would
+    /// say "You’re up to date!" while the new check was finding an update.
+    @Test func startingACheckLeavesNoOldAnswerBehind() {
+        let updater = AppUpdater(configuration: .init(feedRepository: "o/r", assetName: "App.zip", checksInBackground: false,
+                                                      userDefaults: UserDefaults(suiteName: "AppUpdaterTests")!))
+        updater.startCheck()
+        #expect(updater.state == .checking)
+    }
+}
