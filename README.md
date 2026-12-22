@@ -23,7 +23,7 @@ How it works, and why each step is the way it is: [docs/self-update.md](docs/sel
 
 ## Adopting it
 
-Add the package (`https://github.com/tajshaik24/app-updater`, exact `1.0.0`), link the `AppUpdater`
+Add the package (`https://github.com/tajshaik24/app-updater`, exact `1.0.2`), link the `AppUpdater`
 product, then:
 
 ```swift

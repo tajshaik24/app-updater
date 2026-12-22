@@ -31,6 +31,11 @@ public final class AppUpdater: ObservableObject {
 
     private var stagedApp: URL?
     private var timer: Timer?
+    /// Whether the check under way reports nothing but a new version. Check for Updates… turns it off
+    /// when it joins the daily check, so the person gets a full answer.
+    private var checkIsQuiet = false
+    /// When GitHub last answered.
+    private var lastCheck: Date?
     private var progressObservation: NSKeyValueObservation?
     private var downloadTask: URLSessionDownloadTask?
     private var downloadCancelled = false
@@ -79,17 +84,33 @@ public final class AppUpdater: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
             MainActor.assumeIsolated { self?.backgroundCheck() }
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 24 * 60 * 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.backgroundCheck() }
+        // Looks hourly whether a day has passed: a timer stands still while the Mac sleeps, and a check that
+        // failed (no network yet after login, say) is tried again an hour later rather than a day.
+        timer = Timer.scheduledTimer(withTimeInterval: 60 * 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, Self.isCheckDue(last: self.lastCheck, now: Date()) else { return }
+                self.backgroundCheck()
+            }
         }
     }
 
+    nonisolated static func isCheckDue(last: Date?, now: Date) -> Bool {
+        guard let last else { return true }
+        // A clock set back must not put checks off until it catches up.
+        return now < last || now.timeIntervalSince(last) >= 24 * 60 * 60
+    }
+
     private func backgroundCheck() {
-        guard automaticallyChecks else { return }
+        // The window belongs to whoever has it open. The next hour's look comes back to this.
+        guard automaticallyChecks, !windowController.isVisible else { return }
         Task {
-            guard let release = await check(quietly: true) else { return }
-            if automaticallyInstalls {
+            // Joined by Check for Updates…, its result is already in the update window.
+            guard let release = await check(quietly: true), checkIsQuiet else { return }
+            // When this copy can't replace itself, offer the update instead: installing it says why.
+            if automaticallyInstalls, installProblem == nil {
                 await download(release)
+                // Nobody saw it fail, so leave the update on offer.
+                if case .failed = state { state = .available(release) }
             } else {
                 onUpdateFound?()
             }
@@ -102,45 +123,50 @@ public final class AppUpdater: ObservableObject {
     /// `quietly` keeps a failed background check from replacing the visible state.
     @discardableResult
     public func check(quietly: Bool = false) async -> Release? {
-        guard let previous = beginCheck() else { return nil }
-        return await finishCheck(from: previous, quietly: quietly)
+        guard let previous = beginCheck(quietly: quietly) else { return nil }
+        return await finishCheck(from: previous)
     }
 
     /// Starts a check without waiting for it. `state` is `.checking` by the time this returns, so a
-    /// window shown next never takes the last check's answer for this one's.
+    /// window shown next never takes the last check's answer for this one's. Joins a check already under way.
     func startCheck() {
-        guard let previous = beginCheck() else { return }
-        Task { await finishCheck(from: previous, quietly: false) }
+        if state == .checking { checkIsQuiet = false }
+        guard let previous = beginCheck(quietly: false) else { return }
+        Task { await finishCheck(from: previous) }
     }
 
     /// Moves to `.checking` and returns the state before it, or nil when a check can't start now.
-    private func beginCheck() -> State? {
+    private func beginCheck(quietly: Bool) -> State? {
         switch state {
         case .checking, .downloading, .ready, .installing: return nil
         case .idle, .upToDate, .available, .failed: break
         }
         let previous = state
+        checkIsQuiet = quietly
         state = .checking
         return previous
     }
 
     @discardableResult
-    private func finishCheck(from previous: State, quietly: Bool) async -> Release? {
+    private func finishCheck(from previous: State) async -> Release? {
         do {
-            var request = URLRequest(url: configuration.releasesURL)
+            // GitHub lets its answer be cached for a minute, which would hide a release just published.
+            var request = URLRequest(url: configuration.releasesURL, cachePolicy: .reloadIgnoringLocalCacheData)
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
             let (data, response) = try await URLSession.shared.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             // `releases/latest` is 404 until the first release is published.
             if status == 404 {
+                lastCheck = Date()
                 state = .upToDate
                 return nil
             }
             guard status == 200 else { throw UpdateError("GitHub answered with status \(status).") }
             let release = try Self.parseRelease(data, assetName: configuration.assetName)
+            lastCheck = Date()
             let skipped = configuration.userDefaults.string(forKey: configuration.skippedVersionKey)
             guard Self.isVersion(release.version, newerThan: currentVersion),
-                  !(quietly && release.version == skipped)
+                  !(checkIsQuiet && release.version == skipped)
             else {
                 state = .upToDate
                 return nil
@@ -150,7 +176,12 @@ public final class AppUpdater: ObservableObject {
             return release
         } catch {
             logger.error("Check failed: \(String(describing: error), privacy: .public)")
-            state = quietly ? previous : .failed(Self.describe(error))
+            // An update already found is still worth offering when looking for a newer one fails.
+            if case .available = previous {
+                state = previous
+            } else {
+                state = checkIsQuiet ? previous : .failed(Self.describe(error))
+            }
             return nil
         }
     }
@@ -181,17 +212,16 @@ public final class AppUpdater: ObservableObject {
                 self.state = .downloading(release, progress: fraction)
             }
             if downloadCancelled { throw CancellationError() }
-            guard try UpdateVerifier.sha256(of: zip) == release.digest else {
-                throw UpdateError("The download doesn't match its checksum.")
-            }
+            // Hashing and checking signatures take a while for a big app, so they stay off the main thread.
+            let matches = try await Task.detached { try UpdateVerifier.sha256(of: zip) == release.digest }.value
+            guard matches else { throw UpdateError("The download doesn't match its checksum.") }
 
             let extracted = workDir.appendingPathComponent("Extracted")
             try await Self.run("/usr/bin/ditto", ["-x", "-k", zip.path, extracted.path])
             guard let app = try fileManager.contentsOfDirectory(at: extracted, includingPropertiesForKeys: nil)
                 .first(where: { $0.pathExtension == "app" })
             else { throw UpdateError("The download has no app in it.") }
-            try UpdateVerifier.verify(app, bundleID: Bundle.main.bundleIdentifier ?? "", version: release.version,
-                                      team: UpdateVerifier.runningTeamIdentifier, displayName: displayName)
+            try await Task.detached { [displayName] in try Self.verify(app, release, displayName) }.value
             try? fileManager.removeItem(at: zip)
             if downloadCancelled { throw CancellationError() }
 
@@ -207,6 +237,11 @@ public final class AppUpdater: ObservableObject {
                 state = .failed(Self.describe(error))
             }
         }
+    }
+
+    nonisolated private static func verify(_ app: URL, _ release: Release, _ displayName: String) throws {
+        try UpdateVerifier.verify(app, bundleID: Bundle.main.bundleIdentifier ?? "", version: release.version,
+                                  team: UpdateVerifier.runningTeamIdentifier, displayName: displayName)
     }
 
     /// Stops a download in progress; the release is offered again.
@@ -288,9 +323,9 @@ public final class AppUpdater: ObservableObject {
     /// runs). The swap happens here, while it's still this app modifying its own bundle, rather
     /// than in the helper after we've gone.
     public func restartToUpdate() {
-        guard case .ready = state, let staged = stagedApp else { return }
+        guard case .ready(let release) = state, let staged = stagedApp else { return }
         do {
-            let old = try swapIntoPlace(staged)
+            let old = try swapIntoPlace(staged, release)
             state = .installing
             try spawnHelper(removing: old, relaunch: true)
             // Never terminate from inside this call: a caller running in a Task is a main-queue
@@ -308,9 +343,9 @@ public final class AppUpdater: ObservableObject {
     /// `applicationShouldTerminate`, or `applicationWillTerminate`). The helper only removes the
     /// old bundle once we've exited; it doesn't reopen the app.
     public func installOnQuit() {
-        guard case .ready = state, let staged = stagedApp else { return }
+        guard case .ready(let release) = state, let staged = stagedApp else { return }
         do {
-            let old = try swapIntoPlace(staged)
+            let old = try swapIntoPlace(staged, release)
             state = .installing
             try spawnHelper(removing: old, relaunch: false)
             logger.info("Installed on quit")
@@ -320,8 +355,19 @@ public final class AppUpdater: ObservableObject {
     }
 
     /// Exchanges the running bundle with `staged` in one rename; returns where the old bundle now is.
-    private func swapIntoPlace(_ staged: URL) throws -> URL {
+    private func swapIntoPlace(_ staged: URL, _ release: Release) throws -> URL {
         let app = Bundle.main.bundleURL
+        // Someone may have put a newer copy here by hand since this one started.
+        if let installed = Self.version(of: app), !Self.isVersion(release.version, newerThan: installed) {
+            throw UpdateError("\(displayName) \(installed) is already installed. Quit and reopen \(displayName) to use it.")
+        }
+        // The update may have waited in Caches for weeks, where macOS or a cleaner can delete parts of it.
+        do {
+            try Self.verify(staged, release, displayName)
+        } catch {
+            logger.error("Staged update: \(Self.describe(error), privacy: .public)")
+            throw UpdateError("The downloaded update is damaged. Check for updates to download it again.")
+        }
         if renamex_np(staged.path, app.path, UInt32(RENAME_SWAP)) == 0 { return staged }
         guard errno == EXDEV else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 
@@ -333,6 +379,11 @@ public final class AppUpdater: ObservableObject {
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
         return incomingURL
+    }
+
+    /// The version on disk now, which `Bundle` would answer from memory.
+    nonisolated static func version(of app: URL) -> String? {
+        NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))?["CFBundleShortVersionString"] as? String
     }
 
     private func spawnHelper(removing old: URL, relaunch: Bool) throws {
@@ -371,6 +422,7 @@ public final class AppUpdater: ObservableObject {
     public func performMenuAction() {
         if case .ready = state {
             restartToUpdate()
+            if case .failed = state { windowController.reportFailure() }
         } else {
             checkForUpdates()
         }

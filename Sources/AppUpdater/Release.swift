@@ -1,7 +1,7 @@
 import Foundation
 
 extension AppUpdater {
-    public struct Release: Equatable {
+    public struct Release: Equatable, Sendable {
         public let version: String
         public let notesURL: URL
         public let downloadURL: URL
@@ -13,7 +13,7 @@ extension AppUpdater {
         public let notes: String
     }
 
-    public enum State: Equatable {
+    public enum State: Equatable, Sendable {
         case idle
         case checking
         case upToDate

@@ -24,7 +24,7 @@ Sparkle's English.
   - "Installing update…".
 - **"You’re up to date!" and "Update Error!"** are standard `NSAlert`s: the window closes and the alert replaces it.
 - **Menus:** `menuTitle` is "Check for Updates…", "Update Available: *App* X…", "Downloading Update… 42%" or "Restart to Update to X". A ready update installs straight from the menu (`performMenuAction()`); anything else opens the window.
-- **The daily check** runs 30 s after `start()` and then every 24 h, unless the user turned off `automaticallyChecks`.
+- **The daily check** runs 30 s after `start()` and then once a day (looked at hourly, so sleep and failed checks don't push it back by days), unless the user turned off `automaticallyChecks`.
   - With automatic installs **off** (the default), a found update brings the offer up *without taking focus*. Nothing downloads until Install Update.
   - With it **on**, the update downloads quietly and installs when the app quits (`installOnQuit()`). Meanwhile the menus offer "Restart to Update".
   - A skipped version is only offered again by a manual check.

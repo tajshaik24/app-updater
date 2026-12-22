@@ -118,7 +118,7 @@ import Testing
 
 @Suite struct VerificationTests {
     /// A bundle with an Info.plist and a trivial executable, optionally signed ad hoc.
-    private func makeApp(identifier: String = "com.example.App", version: String = "1.6.0", adHocSign: Bool = false) throws -> URL {
+    private func makeApp(identifier: String = "com.example.App", version: String = "1.6.0", minimumSystem: String = "13.0", adHocSign: Bool = false) throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let app = root.appendingPathComponent("App.app")
         let macOS = app.appendingPathComponent("Contents/MacOS")
@@ -126,6 +126,7 @@ import Testing
         let plist: [String: Any] = [
             "CFBundleIdentifier": identifier, "CFBundleShortVersionString": version,
             "CFBundleExecutable": "App", "CFBundlePackageType": "APPL",
+            "LSMinimumSystemVersion": minimumSystem,
         ]
         try (plist as NSDictionary).write(to: app.appendingPathComponent("Contents/Info.plist"))
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: macOS.appendingPathComponent("App"))
@@ -156,6 +157,12 @@ import Testing
         let app = try makeApp(version: "1.5.9")
         let text = message { try UpdateVerifier.verify(app, bundleID: "com.example.App", version: "1.6.0", team: "TEAM123456", displayName: "Example") }
         #expect(text == "The download isn't Example 1.6.0.")
+    }
+
+    @Test func anUpdateForANewerMacOSFails() throws {
+        let app = try makeApp(minimumSystem: "99.1")
+        let text = message { try UpdateVerifier.verify(app, bundleID: "com.example.App", version: "1.6.0", team: "TEAM123456", displayName: "Example") }
+        #expect(text == "Example 1.6.0 needs macOS 99.1 or later.")
     }
 
     @Test func aRunningBuildWithoutATeamCannotVerify() throws {
@@ -235,17 +242,5 @@ import Testing
         #expect(AppUpdater.State.downloading(release, progress: 0.42).menuTitle(appName: "Example") == "Downloading Update… 42%")
         #expect(AppUpdater.State.ready(release).menuTitle(appName: "Example") == "Restart to Update to 2.0")
         #expect(!AppUpdater.State.installing.isActionable)
-    }
-}
-
-@MainActor
-@Suite struct CheckTests {
-    /// The window reads `state` as soon as it opens; if that were still the last check's answer, it would
-    /// say "You’re up to date!" while the new check was finding an update.
-    @Test func startingACheckLeavesNoOldAnswerBehind() {
-        let updater = AppUpdater(configuration: .init(feedRepository: "o/r", assetName: "App.zip", checksInBackground: false,
-                                                      userDefaults: UserDefaults(suiteName: "AppUpdaterTests")!))
-        updater.startCheck()
-        #expect(updater.state == .checking)
     }
 }

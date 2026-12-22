@@ -23,6 +23,12 @@ enum UpdateVerifier {
               info["CFBundleShortVersionString"] as? String == version
         else { throw AppUpdater.UpdateError("The download isn't \(displayName) \(version).") }
 
+        let system = ProcessInfo.processInfo.operatingSystemVersion
+        if let needed = info["LSMinimumSystemVersion"] as? String,
+           AppUpdater.isVersion(needed, newerThan: "\(system.majorVersion).\(system.minorVersion).\(system.patchVersion)") {
+            throw AppUpdater.UpdateError("\(displayName) \(version) needs macOS \(needed) or later.")
+        }
+
         guard let team else {
             throw AppUpdater.UpdateError("This copy of \(displayName) isn't signed by a developer, so it can't verify updates.")
         }

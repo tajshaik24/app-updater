@@ -26,19 +26,29 @@ final class UpdateWindowController {
     private var window: NSWindow?
     private var stateObservation: AnyCancellable?
     private var showingOffer = false
+    private var showingAlert = false
 
     /// Sparkle's update alert: 573 × 370 content, resizable down to 462 wide.
     private static let offerSize = NSSize(width: 573, height: 370)
 
-    /// Check for Updates… from a menu: starts a check unless one is already under way
-    /// or an update is waiting, then shows the window either way.
+    /// Check for Updates… from a menu: starts a check, or joins the one under way, unless an update is
+    /// already being installed, then shows the window either way.
     func checkForUpdates() {
-        let updater = updater
+        guard !showingAlert else { return NSApp.activate(ignoringOtherApps: true) }
         switch updater.state {
-        case .idle, .upToDate, .failed: updater.startCheck()
-        case .checking, .available, .downloading, .ready, .installing: break
+        case .idle, .upToDate, .failed, .checking: updater.startCheck()
+        // An offer from days ago may have been overtaken by a newer release. One on screen stays put.
+        case .available: if !isVisible { updater.startCheck() }
+        case .downloading, .ready, .installing: break
         }
         show(activate: true)
+    }
+
+    var isVisible: Bool { window?.isVisible == true }
+
+    /// Says why the last step failed. With the window open, that already happens as the state changes.
+    func reportFailure() {
+        if !isVisible { presentAlert(for: updater.state) }
     }
 
     /// The daily check found an update: bring the window up without taking focus
@@ -77,14 +87,25 @@ final class UpdateWindowController {
         case .upToDate, .failed:
             guard let window, window.isVisible else { return }
             window.close()
-            // After this update pass, so the alert doesn't run inside the publisher's delivery.
-            DispatchQueue.main.async { [weak self] in self?.showAlert(for: state) }
+            presentAlert(for: state)
         default:
             style(for: state)
         }
     }
 
+    /// Shows the alert after this update pass, so it doesn't run inside the publisher's delivery. From the
+    /// run loop, not the main queue: a main-queue block holds up that queue, and with it much of the app,
+    /// until the alert is dismissed.
+    private func presentAlert(for state: AppUpdater.State) {
+        guard !showingAlert else { return }
+        showingAlert = true
+        RunLoop.main.perform { [weak self] in
+            MainActor.assumeIsolated { self?.showAlert(for: state) }
+        }
+    }
+
     private func showAlert(for state: AppUpdater.State) {
+        defer { showingAlert = false }
         let alert = NSAlert()
         switch state {
         case .upToDate:

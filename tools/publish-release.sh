@@ -68,7 +68,10 @@ STAGE="$CHECK/upload"
 mkdir -p "$STAGE"
 cp "$ZIP" "$STAGE/$ASSET_NAME"
 
-if [[ -n "$SOURCE_REPO" ]]; then
+# Already there when an earlier run got this far and the feed's release then failed.
+if [[ -n "$SOURCE_REPO" ]] && gh release view "$TAG" -R "$SOURCE_REPO" >/dev/null 2>&1; then
+    echo "$SOURCE_REPO already has $TAG; leaving it as it is."
+elif [[ -n "$SOURCE_REPO" ]]; then
     gh release create "$TAG" "$STAGE/$ASSET_NAME" ${EXTRA[@]+"${EXTRA[@]}"} -R "$SOURCE_REPO" --verify-tag \
         --title "$TITLE" --notes-file "$NOTES"
 fi
