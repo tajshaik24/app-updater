@@ -71,6 +71,13 @@ If your `applicationShouldTerminate` returns `.terminateLater` and replies from 
 call `NSApp.terminate` yourself from a `Task` or a main-queue block: the reply can never run and the
 app hangs on "Restarting…".
 
+### A helper that updates the app around it
+
+A login item or other helper inside an app (`Contents/Library/LoginItems/Helper.app`) can host the updater for the
+whole app: pass `appBundle:` the containing app's `Bundle`. Its bundle ID, version and team are what the release is
+checked against, it's the bundle swapped in place and reopened, and `willInstall:` runs just before the swap, to quit
+the containing app so nothing keeps running from the old copy. The helper itself quits as usual.
+
 ## Tests
 
 ```
