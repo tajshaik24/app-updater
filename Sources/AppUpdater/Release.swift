@@ -43,6 +43,8 @@ private struct GitHubRelease: Decodable {
     struct Asset: Decodable {
         let name: String
         let browserDownloadUrl: URL
+        /// The asset in the API: the only address a token can download a private repository's asset from.
+        let url: URL?
         let digest: String?
         let size: Int64
     }
@@ -51,7 +53,7 @@ private struct GitHubRelease: Decodable {
 extension AppUpdater {
     /// Reads GitHub's `releases/latest` answer. The release must carry `assetName` with a SHA-256
     /// digest; the tag may start with "v".
-    nonisolated static func parseRelease(_ data: Data, assetName: String) throws -> Release {
+    nonisolated static func parseRelease(_ data: Data, assetName: String, privately: Bool = false) throws -> Release {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let release: GitHubRelease
@@ -63,9 +65,36 @@ extension AppUpdater {
         guard let asset = release.assets.first(where: { $0.name == assetName }),
               let digest = asset.digest, digest.hasPrefix("sha256:")
         else { throw UpdateError("The latest release has no \(assetName).") }
+        var download = asset.browserDownloadUrl
+        if privately {
+            guard let url = asset.url, isGitHubAPI(url) else { throw UpdateError("The update feed isn't what was expected.") }
+            download = url
+        }
         let version = release.tagName.hasPrefix("v") ? String(release.tagName.dropFirst()) : release.tagName
-        return Release(version: version, notesURL: release.htmlUrl, downloadURL: asset.browserDownloadUrl,
+        return Release(version: version, notesURL: release.htmlUrl, downloadURL: download,
                        digest: digest, size: asset.size, notes: release.body ?? "")
+    }
+
+    /// The one place the access token may go.
+    nonisolated static func isGitHubAPI(_ url: URL) -> Bool { url.scheme == "https" && url.host == "api.github.com" }
+
+    /// A request to GitHub, signed with the token only when it goes to GitHub's API.
+    nonisolated static func request(_ url: URL, accept: String, token: String?) -> URLRequest {
+        // GitHub lets its answer be cached for a minute, which would hide a release just published.
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue(accept, forHTTPHeaderField: "Accept")
+        if let token, isGitHubAPI(url) { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        return request
+    }
+
+    /// Why a private feed refused, or nil. GitHub says 404 for a repository the token can't read.
+    nonisolated static func accessProblem(status: Int) -> String? {
+        switch status {
+        case 401: "GitHub didn't accept the access token. It may have expired."
+        case 403: "GitHub refused the access token."
+        case 404: "The access token can't read the releases, or there are none yet."
+        default: nil
+        }
     }
 
     /// Numeric, component by component, so 1.10 is newer than 1.9 and 1.2 equals 1.2.0.
@@ -77,5 +106,21 @@ extension AppUpdater {
             if x != y { return x > y }
         }
         return false
+    }
+}
+
+/// GitHub answers a private asset with a redirect to a signed address on its storage servers, which need no token and
+/// must not get it (they also refuse a request that carries both).
+final class TokenStaysHome: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(Self.redirected(request))
+    }
+
+    static func redirected(_ request: URLRequest) -> URLRequest {
+        guard let url = request.url, !AppUpdater.isGitHubAPI(url) else { return request }
+        var request = request
+        request.setValue(nil, forHTTPHeaderField: "Authorization")
+        return request
     }
 }

@@ -3,8 +3,14 @@ import Testing
 @testable import AppUpdater
 
 /// Answers GitHub's API from memory, one answer per repository, after a moment.
-private final class StubGitHub: URLProtocol {
+final class StubGitHub: URLProtocol {
     enum Answer { case release(String), status(Int), offline }
+    /// The Authorization header of each request answered, by path.
+    nonisolated(unsafe) private static var authorizations: [String: String] = [:]
+    static func authorization(for repository: String) -> String? {
+        lock.withLock { authorizations["/repos/\(repository)/releases/latest"] }
+    }
+
     private static let lock = NSLock()
     nonisolated(unsafe) private static var answers: [String: Answer] = [:]
 
@@ -21,10 +27,12 @@ private final class StubGitHub: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
+        Self.lock.withLock { Self.authorizations[request.url!.path] = request.value(forHTTPHeaderField: "Authorization") }
         Thread.sleep(forTimeInterval: 0.15)
         switch Self.answer(for: request) {
         case .release(let version): respond(200, """
             {"tag_name": "v\(version)", "html_url": "https://example.com", "body": "", "assets": [{"name": "App.zip",
+             "url": "https://api.github.com/repos/o/r/releases/assets/7",
              "browser_download_url": "https://example.com/App.zip", "digest": "sha256:0", "size": 1}]}
             """)
         case .status(let code): respond(code, "{}")

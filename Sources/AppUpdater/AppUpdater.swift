@@ -156,11 +156,11 @@ public final class AppUpdater: ObservableObject {
     @discardableResult
     private func finishCheck(from previous: State) async -> Release? {
         do {
-            // GitHub lets its answer be cached for a minute, which would hide a release just published.
-            var request = URLRequest(url: configuration.releasesURL, cachePolicy: .reloadIgnoringLocalCacheData)
-            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let token = try accessToken()
+            let request = Self.request(configuration.releasesURL, accept: "application/vnd.github+json", token: token)
+            let (data, response) = try await URLSession.shared.data(for: request, delegate: TokenStaysHome())
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if token != nil, let problem = Self.accessProblem(status: status) { throw UpdateError(problem) }
             // `releases/latest` is 404 until the first release is published.
             if status == 404 {
                 lastCheck = Date()
@@ -168,7 +168,7 @@ public final class AppUpdater: ObservableObject {
                 return nil
             }
             guard status == 200 else { throw UpdateError("GitHub answered with status \(status).") }
-            let release = try Self.parseRelease(data, assetName: configuration.assetName)
+            let release = try Self.parseRelease(data, assetName: configuration.assetName, privately: token != nil)
             lastCheck = Date()
             let skipped = configuration.userDefaults.string(forKey: configuration.skippedVersionKey)
             guard Self.isVersion(release.version, newerThan: currentVersion),
@@ -213,7 +213,8 @@ public final class AppUpdater: ObservableObject {
             try fileManager.createDirectory(at: workDir, withIntermediateDirectories: true)
 
             let zip = workDir.appendingPathComponent(configuration.assetName)
-            try await fetch(release.downloadURL, to: zip) { [weak self] fraction in
+            let request = Self.request(release.downloadURL, accept: "application/octet-stream", token: try accessToken())
+            try await fetch(request, to: zip) { [weak self] fraction in
                 guard let self, case .downloading = self.state else { return }
                 self.state = .downloading(release, progress: fraction)
             }
@@ -257,13 +258,20 @@ public final class AppUpdater: ObservableObject {
         downloadTask?.cancel()
     }
 
-    private func fetch(_ url: URL, to destination: URL, progress: @escaping (Double) -> Void) async throws {
+    /// The user's token for a private feed, nil for a public one; throws when a private feed has none.
+    private func accessToken() throws -> String? {
+        guard let provider = configuration.accessToken else { return nil }
+        guard let token = provider(), !token.isEmpty else { throw UpdateError("Updates need a GitHub access token.") }
+        return token
+    }
+
+    private func fetch(_ request: URLRequest, to destination: URL, progress: @escaping (Double) -> Void) async throws {
         defer {
             progressObservation = nil
             downloadTask = nil
         }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let task = URLSession.shared.downloadTask(with: url) { location, response, error in
+            let task = URLSession.shared.downloadTask(with: request) { location, response, error in
                 if let error { return continuation.resume(throwing: error) }
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 guard let location, status == 200 else {
@@ -284,6 +292,7 @@ public final class AppUpdater: ObservableObject {
                 lastPercent = percent
                 DispatchQueue.main.async { progress(Double(percent) / 100) }
             }
+            task.delegate = TokenStaysHome()
             downloadTask = task
             task.resume()
         }

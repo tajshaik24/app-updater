@@ -12,7 +12,7 @@ macOS 13 or later. SwiftUI and AppKit; CryptoKit and Security for the checks.
 
 ## What it does
 
-- Checks the latest release of a public GitHub repository, once a day in release builds and on demand.
+- Checks the latest release of a GitHub repository (public, or private with the user's own token), once a day in release builds and on demand.
 - Shows the update offer with the release notes, a progress window, and standard alerts for "up to date" and errors.
 - Downloads the app's zip and checks its SHA-256 against the digest GitHub reports for the asset.
 - Checks the app inside: same bundle ID, the version in the tag, and an Apple-issued signature by
@@ -23,7 +23,7 @@ How it works, and why each step is the way it is: [docs/self-update.md](docs/sel
 
 ## Adopting it
 
-Add the package (`https://github.com/tajshaik24/app-updater`, exact `1.0.2`), link the `AppUpdater`
+Add the package (`https://github.com/tajshaik24/app-updater`, exact `1.2.0`), link the `AppUpdater`
 product, then:
 
 ```swift
@@ -63,6 +63,13 @@ certificate in release. Each release needs:
 
 `tools/publish-release.sh` checks all of that and publishes. Never move a pushed tag: if a tagged
 build is bad, bump the version.
+
+### A private repository
+
+Pass `accessToken:`, a closure that returns this user's GitHub token (fine-grained, read-only *Contents* of that one
+repository), or nil when they haven't given one: a check then says so. Keep it in the keychain, and never build a token into
+the app, since anyone can read it out. It goes only to `https://api.github.com`: GitHub redirects the download to its storage
+servers, and the token is taken off first.
 
 ### Quitting to update
 

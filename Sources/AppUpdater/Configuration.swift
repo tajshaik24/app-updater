@@ -4,9 +4,10 @@ extension AppUpdater {
     /// What differs from one app to the next. Everything else (the team that must have signed an
     /// update, the bundle ID, the version) comes from the running app itself.
     public struct Configuration {
-        /// The GitHub repository whose latest release is the feed, as "owner/name". It must be
-        /// public: GitHub answers anonymous API requests for a private repository with 404. An app
-        /// whose source is private publishes its releases to a separate public repository.
+        /// The GitHub repository whose latest release is the feed, as "owner/name". Without
+        /// `accessToken` it must be public: GitHub answers anonymous API requests for a private
+        /// repository with 404. An app whose source is private publishes its releases to a separate
+        /// public repository, or has each user bring a token.
         public var feedRepository: String
         /// The release asset that holds the zipped app, for example "MyApp.zip". The zip's top level
         /// is the .app, and the release's tag is `vX.Y.Z` (or `X.Y.Z`), equal to the app's
@@ -40,6 +41,10 @@ extension AppUpdater {
         /// Called on the main actor just before the update is swapped in (Restart to Update, or install on quit).
         /// An updater that updates another app quits it here, so nothing keeps running from the old copy.
         public var willInstall: (@MainActor () -> Void)?
+        /// For a private `feedRepository`: this user's GitHub token (fine-grained, read-only Contents of that
+        /// repository), asked for before each check and download, or nil when they haven't given one. Never build
+        /// one into the app: anyone can read it out. It is sent to api.github.com and nowhere else.
+        public var accessToken: (@MainActor () -> String?)?
 
         public init(
             feedRepository: String,
@@ -53,7 +58,8 @@ extension AppUpdater {
             legacyAutoCheckKey: String? = nil,
             legacyAutoInstallKey: String? = nil,
             appBundle: Bundle = .main,
-            willInstall: (@MainActor () -> Void)? = nil
+            willInstall: (@MainActor () -> Void)? = nil,
+            accessToken: (@MainActor () -> String?)? = nil
         ) {
             let info = appBundle.infoDictionary
             self.feedRepository = feedRepository
@@ -75,6 +81,7 @@ extension AppUpdater {
             self.legacyAutoInstallKey = legacyAutoInstallKey
             self.appBundle = appBundle
             self.willInstall = willInstall
+            self.accessToken = accessToken
         }
 
         var releasesURL: URL {
